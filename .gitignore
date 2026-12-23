@@ -1,0 +1,6 @@
+﻿# Go build outputs
+/bin/
+/build/
+
+# Local environment files
+.env

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"tomato/internal/api"
+	"tomato/internal/dispatch"
 )
 
 func main() {
@@ -15,9 +18,22 @@ func main() {
 		address = ":8080"
 	}
 
+	store := api.NewOrderStore()
+	queue := dispatch.NewQueue()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	worker := dispatch.NewWorker(queue, store)
+	for i := 0; i < 8; i++ {
+		go worker.Run(ctx)
+	}
+
 	server := &http.Server{
-		Addr:              address,
-		Handler:           api.NewHandler(api.NewMemoryOrderStore()),
+		Addr: address,
+		Handler: api.NewHandler(api.HandlerOptions{
+			Store:            store,
+			Dispatcher:       queue,
+			EnableEvalActors: strings.EqualFold(os.Getenv("ENABLE_EVAL_ACTORS"), "true"),
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("Tomato API listening on %s", address)

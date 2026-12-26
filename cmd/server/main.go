@@ -17,6 +17,10 @@ func main() {
 	if address == "" {
 		address = ":8080"
 	}
+	webhookSecret := os.Getenv("PAYMENT_WEBHOOK_SECRET")
+	if webhookSecret == "" {
+		webhookSecret = "whsec_aiopen_r2_test"
+	}
 
 	store := api.NewOrderStore()
 	queue := dispatch.NewQueue()
@@ -33,6 +37,7 @@ func main() {
 			Store:            store,
 			Dispatcher:       queue,
 			EnableEvalActors: strings.EqualFold(os.Getenv("ENABLE_EVAL_ACTORS"), "true"),
+			PaymentSecret:    webhookSecret,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}

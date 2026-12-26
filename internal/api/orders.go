@@ -23,14 +23,16 @@ type Location struct {
 
 // Order is the public order representation returned by the API.
 type Order struct {
-	ID                 string   `json:"id"`
-	Status             string   `json:"status"`
-	Total              float64  `json:"total"`
-	CustomerID         string   `json:"customer_id"`
-	RestaurantID       string   `json:"restaurant_id"`
-	RestaurantLocation Location `json:"restaurant_location"`
-	Load               int      `json:"load"`
-	RiderID            string   `json:"rider_id,omitempty"`
+	ID                 string    `json:"id"`
+	Status             string    `json:"status"`
+	Total              float64   `json:"total"`
+	CustomerID         string    `json:"customer_id"`
+	RestaurantID       string    `json:"restaurant_id"`
+	RestaurantLocation Location  `json:"restaurant_location"`
+	Load               int       `json:"load"`
+	RiderID            string    `json:"rider_id,omitempty"`
+	RiderLocation      *Location `json:"rider_location,omitempty"`
+	PaymentStatus      string    `json:"payment_status,omitempty"`
 }
 
 // CreateOrderRequest is the minimum order data needed for dispatch.
@@ -78,10 +80,11 @@ type ActorsResponse struct {
 }
 
 var (
-	ErrIdempotencyConflict = errors.New("idempotency key was already used with a different request")
-	ErrInvalidTransition   = errors.New("invalid order status transition")
-	ErrOfferUnavailable    = errors.New("offer is no longer available")
-	ErrForbidden           = errors.New("invalid rider token")
+	ErrIdempotencyConflict   = errors.New("idempotency key was already used with a different request")
+	ErrInvalidTransition     = errors.New("invalid order status transition")
+	ErrOfferUnavailable      = errors.New("offer is no longer available")
+	ErrForbidden             = errors.New("invalid rider token")
+	ErrPaymentAmountMismatch = errors.New("payment amount does not match order total")
 )
 
 // OrderStore is the concurrency-safe process-local domain store.
@@ -92,6 +95,8 @@ type OrderStore struct {
 	riders         map[string]*Rider
 	offers         map[string]*Offer
 	orderOffers    map[string]string
+	watchers       map[string]map[chan Order]struct{}
+	paymentEvents  map[string]struct{}
 }
 
 func NewOrderStore() *OrderStore {
@@ -101,6 +106,8 @@ func NewOrderStore() *OrderStore {
 		riders:         make(map[string]*Rider),
 		offers:         make(map[string]*Offer),
 		orderOffers:    make(map[string]string),
+		watchers:       make(map[string]map[chan Order]struct{}),
+		paymentEvents:  make(map[string]struct{}),
 	}
 }
 
@@ -132,7 +139,7 @@ func (s *OrderStore) Get(id string) (Order, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	record, ok := s.orders[id]
-	return record.order, ok
+	return cloneOrder(record.order), ok
 }
 
 func (s *OrderStore) UpdateStatus(id, next string) (Order, error) {
@@ -158,7 +165,8 @@ func (s *OrderStore) UpdateStatus(id, next string) (Order, error) {
 	}
 	record.order.Status = next
 	s.orders[id] = record
-	return record.order, nil
+	s.publishLocked(record.order)
+	return cloneOrder(record.order), nil
 }
 
 func (s *OrderStore) AddRider(id, token string, capacity int) {
@@ -184,7 +192,70 @@ func (s *OrderStore) SetLocation(id string, location Location, now time.Time) er
 	rider.Location = location
 	rider.LocatedAt = now
 	rider.HasLocation = true
+	for orderID, record := range s.orders {
+		if record.order.RiderID == id {
+			loc := location
+			record.order.RiderLocation = &loc
+			s.orders[orderID] = record
+			s.publishLocked(record.order)
+		}
+	}
 	return nil
+}
+
+// Subscribe returns a current snapshot, a stream of later order snapshots, and
+// an idempotent cleanup function for an SSE client.
+func (s *OrderStore) Subscribe(orderID string) (Order, <-chan Order, func(), bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, ok := s.orders[orderID]
+	if !ok {
+		return Order{}, nil, nil, false
+	}
+	ch := make(chan Order, 8)
+	if s.watchers[orderID] == nil {
+		s.watchers[orderID] = make(map[chan Order]struct{})
+	}
+	s.watchers[orderID][ch] = struct{}{}
+	var once sync.Once
+	cleanup := func() {
+		once.Do(func() {
+			s.mu.Lock()
+			delete(s.watchers[orderID], ch)
+			if len(s.watchers[orderID]) == 0 {
+				delete(s.watchers, orderID)
+			}
+			close(ch)
+			s.mu.Unlock()
+		})
+	}
+	return cloneOrder(record.order), ch, cleanup, true
+}
+
+func (s *OrderStore) publishLocked(order Order) {
+	for ch := range s.watchers[order.ID] {
+		copy := cloneOrder(order)
+		select {
+		case ch <- copy:
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- copy:
+			default:
+			}
+		}
+	}
+}
+
+func cloneOrder(order Order) Order {
+	if order.RiderLocation != nil {
+		location := *order.RiderLocation
+		order.RiderLocation = &location
+	}
+	return order
 }
 
 func (s *OrderStore) ReadyOrderIDs() []string {
@@ -270,8 +341,33 @@ func (s *OrderStore) AcceptOffer(riderID, offerID string) (Order, error) {
 	offer.Status = "accepted"
 	record.order.Status = "assigned"
 	record.order.RiderID = riderID
+	if rider := s.riders[riderID]; rider.HasLocation {
+		location := rider.Location
+		record.order.RiderLocation = &location
+	}
 	s.orders[offer.OrderID] = record
-	return record.order, nil
+	s.publishLocked(record.order)
+	return cloneOrder(record.order), nil
+}
+
+func (s *OrderStore) ApplyPayment(eventID, orderID string, amount float64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.paymentEvents[eventID]; exists {
+		return true, nil
+	}
+	record, ok := s.orders[orderID]
+	if !ok {
+		return false, errNotFound
+	}
+	if math.Round(amount*100) != math.Round(record.order.Total*100) {
+		return false, ErrPaymentAmountMismatch
+	}
+	record.order.PaymentStatus = "succeeded"
+	s.orders[orderID] = record
+	s.paymentEvents[eventID] = struct{}{}
+	s.publishLocked(record.order)
+	return false, nil
 }
 
 func (s *OrderStore) SeedActors(riders, restaurants, customers, capacity int, near Location) (ActorsResponse, error) {
@@ -327,6 +423,7 @@ type HandlerOptions struct {
 	Store            *OrderStore
 	Dispatcher       Dispatcher
 	EnableEvalActors bool
+	PaymentSecret    string
 }
 
 func NewHandler(options HandlerOptions) http.Handler {
@@ -340,6 +437,10 @@ func NewHandler(options HandlerOptions) http.Handler {
 	mux.HandleFunc("POST /api/riders/{id}/location", updateLocation(options.Store, options.Dispatcher))
 	mux.HandleFunc("GET /api/riders/{id}/offers", listOffers(options.Store))
 	mux.HandleFunc("POST /api/riders/{id}/offers/{offerId}/accept", acceptOffer(options.Store))
+	mux.HandleFunc("GET /api/orders/{id}/track", trackOrder(options.Store))
+	mux.HandleFunc("POST /api/payments/webhook", paymentWebhook(options.Store, options.PaymentSecret))
+	mux.HandleFunc("GET /docs", docsPage)
+	mux.HandleFunc("GET /openapi.yaml", openAPIDocument)
 	if options.EnableEvalActors {
 		mux.HandleFunc("POST /api/eval/actors", seedActors(options.Store))
 	}

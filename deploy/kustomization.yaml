@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tomato
+resources:
+  - k8s/namespace.yaml
+  - k8s/api.yaml
+  - k8s/monitoring.yaml
+images:
+  - name: tomato-api
+    newName: registry.example.com/tomato/api
+    newTag: release-1
+configMapGenerator:
+  - name: prometheus-config
+    files:
+      - monitoring/prometheus.yml
+      - monitoring/alerts.yml
+  - name: grafana-datasources
+    files:
+      - monitoring/datasources.yml
+  - name: grafana-providers
+    files:
+      - monitoring/dashboards.yml
+  - name: grafana-dashboard
+    files:
+      - monitoring/tomato.json

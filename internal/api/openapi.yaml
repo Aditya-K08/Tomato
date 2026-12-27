@@ -1,20 +1,34 @@
 openapi: 3.0.3
 info:
   title: Tomato Order Dispatch API
-  version: 0.1.0
-  description: Order creation, asynchronous rider dispatch, payment confirmation, and live tracking.
+  version: 1.0.0
+  description: |
+    Send Authorization: Bearer <JWT> for authenticated operations. Each token binds an actor ID to its role.
+    Responses include a server-generated X-Request-ID for correlation.
+    All errors use {"error":"message"}. Redis limits requests by IP and route group for 60 seconds.
+    A 429 response includes Retry-After in seconds. Dependency outages can return 503.
 servers:
-  - url: http://localhost:8080
+  - url: /
 paths:
   /healthz:
     get:
       summary: Health check
       responses:
+        default: { $ref: '#/components/responses/Error' }
         '200':
           description: Service is healthy
+  /readyz:
+    get:
+      summary: Readiness check
+      responses:
+        default: { $ref: '#/components/responses/Error' }
+        '200': { description: Service and configured dependencies are ready }
+        '503': { description: Draining or a configured dependency is unavailable }
   /api/orders:
     post:
       summary: Create an order
+      security: [{ BearerJWT: [] }]
+      description: Customer JWT. The optional customer_id must match its subject. Supply both coordinates for provisioned actors. Evaluation actors default to near. Same customer, key and request return the existing order.
       parameters:
         - in: header
           name: Idempotency-Key
@@ -27,26 +41,34 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateOrder'
       responses:
-        '201': { description: Order created }
-        '200': { description: Idempotent replay of the original order }
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '201': { $ref: '#/components/responses/OrderResult' }
+        '200': { $ref: '#/components/responses/OrderResult' }
+        '401': { description: Invalid JWT }
         '400': { description: Invalid request }
         '409': { description: Key reused with a different request }
   /api/orders/{id}:
     get:
-      summary: Get an order
+      summary: Get an order as its customer, restaurant, assigned rider or an admin
+      security: [{ BearerJWT: [] }]
       parameters:
         - $ref: '#/components/parameters/OrderID'
       responses:
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '200':
           description: Order snapshot
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Order' }
         '404': { description: Order not found }
+        '401': { description: Invalid JWT }
   /api/orders/{id}/status:
     post:
       summary: Update an order status
-      description: Transitioning an order to ready publishes it to the asynchronous dispatch queue.
+      description: The restaurant accepts a paid order and marks it READY for asynchronous dispatch. Only the assigned rider confirms pickup and delivery. Either customer or restaurant can cancel before READY. Admins may apply any legal transition.
+      security: [{ BearerJWT: [] }]
       parameters:
         - $ref: '#/components/parameters/OrderID'
       requestBody:
@@ -57,28 +79,73 @@ paths:
               type: object
               required: [status]
               properties:
-                status: { type: string, enum: [preparing, ready, cancelled, picked_up, delivered] }
+                status: { type: string, enum: [ACCEPTED, READY, CANCELLED, PICKED_UP, DELIVERED] }
       responses:
-        '200': { description: Updated order }
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '200': { $ref: '#/components/responses/OrderResult' }
+        '401': { description: Invalid JWT }
         '404': { description: Order not found }
         '409': { description: Invalid status transition }
-  /api/orders/{id}/track:
+  /api/orders/{id}/timeline:
     get:
-      summary: Stream order and rider location updates
-      description: Server-Sent Events. Each event is named order and contains a complete Order JSON snapshot. A keepalive comment is sent every 20 seconds.
+      summary: Read the latest 50 order events as the customer or an admin
+      description: Events are in transaction order, oldest first. The truncated flag is true if earlier events are unavailable or the order predates event capture.
+      security: [{ BearerJWT: [] }]
       parameters:
         - $ref: '#/components/parameters/OrderID'
       responses:
+        '200':
+          description: Current status and events from one consistent snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [order_id, status, events, truncated]
+                properties:
+                  order_id: { type: string }
+                  status: { type: string }
+                  truncated: { type: boolean }
+                  events:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [type, at]
+                      properties:
+                        type: { type: string, enum: [PLACED, PAYMENT_SUCCEEDED, ACCEPTED, READY, OFFERED, OFFER_EXPIRED, ASSIGNED, PICKED_UP, DELIVERED, CANCELLED] }
+                        at: { type: string, format: date-time }
+        '403': { description: Order access denied }
+        '404': { description: Order not found }
+        default: { $ref: '#/components/responses/Error' }
+  /api/orders/{id}/track:
+    get:
+      summary: Stream order and rider location updates
+      security: [{ BearerJWT: [] }]
+      description: Server-Sent Events for the order's customer or an admin. Each event is named order and contains a complete Order JSON snapshot. A keepalive comment is sent every 20 seconds.
+      parameters:
+        - $ref: '#/components/parameters/OrderID'
+      responses:
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503':
+          description: Stream limit reached or tracking unavailable
+          headers:
+            Retry-After:
+              schema: { type: integer }
+              description: Retry delay in seconds when the replica reaches its stream limit
         '200':
           description: Event stream
           content:
             text/event-stream:
               schema: { type: string }
         '404': { description: Order not found }
+        '401': { description: Invalid JWT }
   /api/riders/{id}/location:
     post:
       summary: Ingest a rider location ping
-      security: [{ RiderToken: [] }]
+      description: Ping every five seconds. Locations at least 60 seconds old are ineligible for dispatch.
+      security: [{ BearerJWT: [] }]
       parameters:
         - $ref: '#/components/parameters/RiderID'
       requestBody:
@@ -87,15 +154,19 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/Location' }
       responses:
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '202': { description: Location accepted }
         '401': { description: Invalid rider token }
   /api/riders/{id}/offers:
     get:
       summary: List pending offers for a rider
-      security: [{ RiderToken: [] }]
+      security: [{ BearerJWT: [] }]
       parameters:
         - $ref: '#/components/parameters/RiderID'
       responses:
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '200':
           description: Pending rider offers
           content:
@@ -115,7 +186,8 @@ paths:
   /api/riders/{id}/offers/{offerId}/accept:
     post:
       summary: Accept a rider offer
-      security: [{ RiderToken: [] }]
+      description: A pending offer reserves capacity for 30 seconds. Acceptance requires a fresh location and sets rider_id while status stays READY.
+      security: [{ BearerJWT: [] }]
       parameters:
         - $ref: '#/components/parameters/RiderID'
         - in: path
@@ -123,13 +195,15 @@ paths:
           required: true
           schema: { type: string }
       responses:
-        '200': { description: Assigned order }
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '200': { $ref: '#/components/responses/OrderResult' }
         '401': { description: Invalid rider token }
         '409': { description: Offer unavailable }
   /api/payments/webhook:
     post:
       summary: Process a payment success event
-      description: X-Signature is t=<unix seconds>,v1=<hex HMAC-SHA256(secret, timestamp + '.' + raw request body)>; timestamps must be within five minutes.
+      description: X-Signature is t=<unix seconds>,v1=<hex HMAC-SHA256(secret, timestamp + '.' + raw request body)>. Timestamps must be within five minutes.
       parameters:
         - in: header
           name: X-Signature
@@ -150,12 +224,14 @@ paths:
                   required: [order_id, amount]
                   properties:
                     order_id: { type: string }
-                    amount: { type: number, minimum: 0, exclusiveMinimum: true }
+                    amount: { type: number, minimum: 0.01, maximum: 9999999999.99, multipleOf: 0.01 }
       responses:
-        '200': { description: Event processed or already processed }
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '200': { description: Payment succeeded }
         '401': { description: Invalid, expired, or stale signature }
         '404': { description: Order not found }
-        '409': { description: Amount does not match order total }
+        '409': { description: Replay, conflicting payment, cancelled order or total mismatch }
   /api/eval/actors:
     post:
       summary: Create evaluation actors
@@ -174,9 +250,150 @@ paths:
                 near: { $ref: '#/components/schemas/Location' }
                 rider_capacity: { type: integer, minimum: 1 }
       responses:
-        '201': { description: Actors and bearer tokens created }
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '201':
+          description: Actors and credentials. Tokens are shown once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [riders, restaurants, customers]
+                properties:
+                  riders:
+                    type: array
+                    items: { $ref: '#/components/schemas/Rider' }
+                  restaurants:
+                    type: array
+                    items: { $ref: '#/components/schemas/Actor' }
+                  customers:
+                    type: array
+                    items: { $ref: '#/components/schemas/Actor' }
+        '400': { description: Invalid coordinates or counts. Maximum 10000 actors in one request. }
         '404': { description: Evaluation hook disabled }
+  /api/admin/customers:
+    post:
+      summary: Provision a customer
+      security: [{ BearerJWT: [] }]
+      responses:
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '201': { $ref: '#/components/responses/NewActor' }
+        '401': { description: Invalid admin token }
+  /api/admin/riders:
+    post:
+      summary: Provision a rider
+      security: [{ BearerJWT: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [capacity]
+              properties:
+                capacity: { type: integer, minimum: 1, maximum: 100000 }
+                location: { $ref: '#/components/schemas/Location' }
+      responses:
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '201':
+          description: Rider credentials returned once
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Rider' }
+        '401': { description: Invalid admin token }
+  /api/admin/restaurants:
+    post:
+      summary: Provision a restaurant
+      security: [{ BearerJWT: [] }]
+      responses:
+        default: { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '201': { $ref: '#/components/responses/NewActor' }
+        '401': { description: Invalid admin token }
+  /api/auth/admin:
+    post:
+      summary: Exchange a configured admin credential for an admin JWT
+      security: [{ AdminToken: [] }]
+      responses:
+        default: { $ref: '#/components/responses/Error' }
+        '200': { $ref: '#/components/responses/NewActor' }
+        '401': { description: Invalid admin credential }
+        '404': { description: Admin provisioning disabled }
+  /api/auth/refresh:
+    post:
+      summary: Renew a valid actor JWT for 24 hours
+      security: [{ BearerJWT: [] }]
+      responses:
+        default: { $ref: '#/components/responses/Error' }
+        '200': { $ref: '#/components/responses/NewActor' }
+        '401': { description: Expired or invalid JWT }
+  /api/support/ask:
+    post:
+      summary: Get the latest order location or observed delay stage as its customer or an admin
+      security: [{ BearerJWT: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_id, question]
+              properties:
+                order_id: { type: string, maxLength: 128 }
+                question: { type: string, maxLength: 1024, example: 'Why is it late?' }
+      responses:
+        default: { $ref: '#/components/responses/Error' }
+        '200':
+          description: Answer based on one authorized order snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [order_id, status, intent, answer, delay_reason]
+                properties:
+                  order_id: { type: string }
+                  status: { type: string }
+                  intent: { type: string, enum: [location, delay] }
+                  answer: { type: string }
+                  delay_reason: { type: string }
+                  eta_seconds: { type: integer, nullable: true }
+                  rider_location:
+                    type: object
+                    nullable: true
+                    properties:
+                      lat: { type: number }
+                      lng: { type: number }
+        '403': { description: No permission for this order }
+        '404': { description: Order not found }
 components:
+  responses:
+    Error:
+      description: Request failed
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: { type: string }
+    RateLimited:
+      description: Rate limit exceeded
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying
+          schema: { type: integer, minimum: 1 }
+    OrderResult:
+      description: Order snapshot
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Order' }
+    NewActor:
+      description: Actor credentials returned once
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Actor' }
   parameters:
     OrderID:
       in: path
@@ -189,10 +406,28 @@ components:
       required: true
       schema: { type: string }
   securitySchemes:
-    RiderToken:
+    BearerJWT:
       type: http
       scheme: bearer
+      bearerFormat: JWT
+    AdminToken:
+      type: apiKey
+      in: header
+      name: X-Admin-Token
   schemas:
+    Actor:
+      type: object
+      required: [id, token]
+      properties:
+        id: { type: string }
+        token: { type: string }
+    Rider:
+      allOf:
+        - $ref: '#/components/schemas/Actor'
+        - type: object
+          required: [capacity]
+          properties:
+            capacity: { type: integer, minimum: 1 }
     Location:
       type: object
       required: [lat, lng]
@@ -201,24 +436,29 @@ components:
         lng: { type: number, minimum: -180, maximum: 180 }
     CreateOrder:
       type: object
-      required: [customer_id, restaurant_id, total]
+      required: [restaurant_id, total]
       properties:
         customer_id: { type: string }
         restaurant_id: { type: string }
-        total: { type: number, minimum: 0, exclusiveMinimum: true }
+        total: { type: number, minimum: 0.01, maximum: 9999999999.99, multipleOf: 0.01 }
         restaurant_location: { $ref: '#/components/schemas/Location' }
-        load: { type: integer, minimum: 1, default: 1 }
+        delivery_location: { $ref: '#/components/schemas/Location' }
+        load: { type: integer, minimum: 1, maximum: 100000, default: 1 }
     Order:
       type: object
       required: [id, status, total]
       properties:
         id: { type: string }
-        status: { type: string }
+        status: { type: string, enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED] }
+        placed_at: { type: string, format: date-time }
+        rider_location_at: { type: string, format: date-time }
         total: { type: number }
         customer_id: { type: string }
         restaurant_id: { type: string }
         restaurant_location: { $ref: '#/components/schemas/Location' }
+        delivery_location: { $ref: '#/components/schemas/Location' }
         load: { type: integer }
         rider_id: { type: string }
         rider_location: { $ref: '#/components/schemas/Location' }
-        payment_status: { type: string }
+        eta_seconds: { type: integer, minimum: 1, description: Distance estimate via pickup until picked up and direct to delivery afterwards }
+        payment_status: { type: string, enum: [pending, succeeded] }

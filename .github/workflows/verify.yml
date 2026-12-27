@@ -1,0 +1,52 @@
+name: Verify Tomato
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: tomato_test
+          POSTGRES_USER: tomato
+          POSTGRES_PASSWORD: ci_only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tomato -d tomato_test"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgres://tomato:ci_only@127.0.0.1:5432/tomato_test?sslmode=disable
+      TEST_REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go mod verify
+      - run: test -z "$(gofmt -l cmd internal)"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - name: Verify alert firing and recovery
+        run: |
+          docker run --rm --network none --entrypoint /bin/promtool \
+            -v "$PWD/deploy/monitoring:/rules:ro" -w /rules \
+            prom/prometheus:v3.13.7 test rules alerts.test.yml
+      - name: Run two-replica workload
+        run: go test -v -count=1 -run '^TestReplicaWorkload$' ./internal/storage/postgres
+        env:
+          TOMATO_LOAD_TEST: "1"
+      - run: docker compose --env-file .env.example config --quiet
+      - run: kubectl kustomize deploy > /dev/null
+      - run: docker build -t tomato:ci .

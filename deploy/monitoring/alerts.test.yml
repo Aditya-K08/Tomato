@@ -1,0 +1,54 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 15s
+tests:
+  - name: Duplicate replica observations cause one alert and clear after repair
+    interval: 15s
+    input_series:
+      - series: 'tomato_dispatch_integrity_violations{job="tomato",instance="a",check="capacity"}'
+        values: '1 1 1 1 0 0'
+      - series: 'tomato_dispatch_integrity_violations{job="tomato",instance="b",check="capacity"}'
+        values: '1 1 1 0 0 0'
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: TomatoDispatchInconsistent
+        exp_alerts: []
+      - eval_time: 45s
+        alertname: TomatoDispatchInconsistent
+        exp_alerts:
+          - exp_labels: { severity: critical, check: capacity }
+            exp_annotations:
+              summary: Dispatch consistency check failed for capacity
+      - eval_time: 75s
+        alertname: TomatoDispatchInconsistent
+        exp_alerts: []
+  - name: Accepted work can stall with an empty job queue
+    interval: 15s
+    input_series:
+      - series: 'tomato_dispatch_jobs{job="tomato"}'
+        values: '0+0x10'
+      - series: 'tomato_unassigned_oldest_seconds{job="tomato"}'
+        values: '0+15x10'
+      - series: 'tomato_offline_assignments{job="tomato"}'
+        values: '1+0x10'
+      - series: 'tomato_dispatch_sample_timestamp_seconds{job="tomato"}'
+        values: '15+0x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: TomatoRiderAcceptanceDelayed
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: An order has waited longer than two offer windows for a rider
+      - eval_time: 2m
+        alertname: TomatoRiderOffline
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: An assigned rider has stopped sending positions
+      - eval_time: 2m
+        alertname: TomatoDispatchSamplerStale
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: No fresh dispatch integrity sample from any replica

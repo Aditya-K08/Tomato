@@ -1,0 +1,861 @@
+{
+  "uid": "tomato",
+  "title": "Tomato · Orders and dispatch",
+  "schemaVersion": 39,
+  "version": 2,
+  "tags": [
+    "tomato"
+  ],
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "10s",
+  "timezone": "browser",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Replicas responding",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "h": 4,
+        "w": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "sum(up{job=\"tomato\"})",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "colorMode": "none"
+      }
+    },
+    {
+      "id": 2,
+      "title": "Orders created · last hour",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "h": 4,
+        "w": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "sum(increase(tomato_http_requests_total{route=\"POST /api/orders\",code=\"201\"}[1h])) or vector(0)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "colorMode": "none"
+      }
+    },
+    {
+      "id": 3,
+      "title": "Open tracking streams",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "h": 4,
+        "w": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "sum(tomato_tracking_streams)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "colorMode": "none"
+      }
+    },
+    {
+      "id": 4,
+      "title": "Oldest dispatch job",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "h": 4,
+        "w": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "max(tomato_dispatch_oldest_seconds)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "colorMode": "none"
+      }
+    },
+    {
+      "id": 5,
+      "title": "API requests per second",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "sum by (code) (rate(tomato_http_requests_total{route=~\".* /api/.*\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "HTTP {{code}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 6,
+      "title": "API latency · p95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le,route) (rate(tomato_http_duration_seconds_bucket{route=~\".* /api/.*\"}[$__rate_interval])))",
+          "refId": "A",
+          "legendFormat": "{{route}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 7,
+      "title": "Ready to first offer · p95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(tomato_ready_to_offer_seconds_bucket[$__rate_interval])))",
+          "refId": "A",
+          "legendFormat": "p95",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 8,
+      "title": "Dispatch attempts",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "sum by (outcome) (rate(tomato_dispatch_total[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "{{outcome}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 9,
+      "title": "Outstanding dispatch jobs",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "max(tomato_dispatch_jobs)",
+          "refId": "A",
+          "legendFormat": "jobs",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 10,
+      "title": "Rate limited requests",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "sum by (route) (rate(tomato_http_requests_total{code=\"429\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "{{route}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 11,
+      "title": "Redis failures",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "sum by (operation) (rate(tomato_redis_errors_total[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "{{operation}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 12,
+      "title": "Memory per replica",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 28,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "process_resident_memory_bytes{job=\"tomato\"}",
+          "refId": "A",
+          "legendFormat": "{{instance}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 13,
+      "title": "Orders awaiting rider acceptance",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "max(tomato_unassigned_orders{job=\"tomato\"})",
+          "refId": "A",
+          "legendFormat": "Ready, including pending offers",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 14,
+      "title": "Oldest unassigned order",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 36,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "max(tomato_unassigned_oldest_seconds{job=\"tomato\"})",
+          "refId": "A",
+          "legendFormat": "Wait since READY",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 15,
+      "title": "Dispatch integrity violations",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "max by (check) (tomato_dispatch_integrity_violations{job=\"tomato\"})",
+          "refId": "A",
+          "legendFormat": "{{check}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 16,
+      "title": "Time since last consistency check",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 44,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "time() - tomato_dispatch_sample_timestamp_seconds{job=\"tomato\"}",
+          "refId": "A",
+          "legendFormat": "{{instance}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 17,
+      "title": "Orders with an offline rider",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 52,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "max(tomato_offline_assignments{job=\"tomato\"})",
+          "refId": "A",
+          "legendFormat": "Stale positions",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 18,
+      "title": "Expired offers per minute",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 52,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "sum(rate(tomato_expired_offers_total{job=\"tomato\"}[$__rate_interval])) * 60",
+          "refId": "A",
+          "legendFormat": "Offers per minute",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 19,
+      "title": "Support inquiries by observed stage",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 60,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "sum by (reason) (increase(tomato_support_inquiries_total{job=\"tomato\"}[15m]))",
+          "refId": "A",
+          "legendFormat": "{{reason}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 20,
+      "title": "Offers using the wider radius",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tomato-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 60,
+        "h": 8,
+        "w": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tomato-prom"
+          },
+          "expr": "sum(increase(tomato_surge_offers_total{job=\"tomato\"}[15m]))",
+          "refId": "A",
+          "legendFormat": "Last 15 minutes",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    }
+  ]
+}

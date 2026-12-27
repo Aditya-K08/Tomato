@@ -1,0 +1,11 @@
+**
+!go.mod
+!go.sum
+!cmd/
+!cmd/server/
+!cmd/server/*.go
+!internal/
+!internal/**/*.go
+!internal/api/openapi.yaml
+!internal/storage/postgres/*.sql
+**/*_test.go

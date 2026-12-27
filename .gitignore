@@ -1,6 +1,42 @@
 ﻿# Go build outputs
 /bin/
 /build/
+/.gocache/
+/tomato
 
 # Local environment files
 .env
+.env.*
+!.env.example
+*.env
+*.exe
+*.test
+*.out
+*.prof
+/coverage/
+/dist/
+/tmp/
+/simulator
+*.log
+*.tmp
+*.bak
+*.swp
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+node_modules/
+__pycache__/
+*.pyc
+
+# Local data, credentials and generated deployment overrides
+*.pem
+*.key
+*.pfx
+/secrets/
+/pgdata/
+/redis-data/
+/deploy/k8s/*secret*.yaml
+/docker-compose.override.yml
+/compose.override.yaml

@@ -7,53 +7,117 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
+
+	"tomato/internal/telemetry"
 )
 
 //go:embed openapi.yaml
 var openAPISpec []byte
 
-func trackOrder(store *OrderStore) http.HandlerFunc {
+func trackOrder(options HandlerOptions) http.HandlerFunc {
+	// Admission rate limits do not bound the number of long-lived sockets.
+	limit := options.MaxTrackingStreams
+	if limit <= 0 {
+		limit = 1000
+	}
+	slots := make(chan struct{}, limit)
 	return func(w http.ResponseWriter, r *http.Request) {
-		flusher, ok := w.(http.Flusher)
-		if !ok {
-			writeError(w, http.StatusInternalServerError, "streaming is not supported")
+		if r.Method == http.MethodHead {
+			w.Header().Set("Allow", "GET")
+			writeError(w, 405, "tracking requires GET")
 			return
 		}
-		order, updates, cleanup, exists := store.Subscribe(r.PathValue("id"))
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			telemetry.StreamRejections.Inc()
+			w.Header().Set("Retry-After", "5")
+			writeError(w, 503, "tracking capacity reached")
+			return
+		}
+		id := r.PathValue("id")
+		var changed <-chan struct{}
+		interval := time.Second
+		if options.Tracker != nil {
+			ch, cleanup := options.Tracker.Watch(id)
+			defer cleanup()
+			changed = ch
+			interval = 5 * time.Second
+		}
+		order, exists, err := options.Store.Get(id)
+		if err != nil {
+			writeError(w, 500, "could not load order")
+			return
+		}
 		if !exists {
-			writeError(w, http.StatusNotFound, "order not found")
+			writeError(w, 404, "order not found")
 			return
 		}
-		defer cleanup()
+		if !canRead(w, r, order) {
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache, no-transform")
-		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("Cache-Control", "private, no-store, no-transform")
 		w.Header().Set("X-Accel-Buffering", "no")
-		if err := writeSSE(w, order); err != nil {
+		controller := http.NewResponseController(w)
+		send := func(snapshot *Order) error {
+			_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			defer controller.SetWriteDeadline(time.Time{})
+			var err error
+			if snapshot == nil {
+				_, err = io.WriteString(w, ": keepalive\n\n")
+			} else {
+				err = writeSSE(w, *snapshot)
+			}
+			if err != nil {
+				return err
+			}
+			return controller.Flush()
+		}
+		if send(&order) != nil {
 			return
 		}
-		flusher.Flush()
+		telemetry.Streams.Inc()
+		defer telemetry.Streams.Dec()
 		heartbeat := time.NewTicker(20 * time.Second)
 		defer heartbeat.Stop()
-		for {
+		refresh := time.NewTicker(interval)
+		defer refresh.Stop()
+		var stopping <-chan struct{}
+		if options.Shutdown != nil {
+			stopping = options.Shutdown.Done()
+		}
+		for order.Status != Delivered && order.Status != Cancelled {
 			select {
 			case <-r.Context().Done():
 				return
-			case update, open := <-updates:
-				if !open || writeSSE(w, update) != nil {
-					return
-				}
-				flusher.Flush()
+			case <-stopping:
+				return
 			case <-heartbeat.C:
-				if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+				if send(nil) != nil {
 					return
 				}
-				flusher.Flush()
+				continue
+			case <-changed:
+			case <-refresh.C:
+			}
+			next, found, err := options.Store.Get(id)
+			if err != nil || !found {
+				return
+			}
+			if !reflect.DeepEqual(order, next) {
+				if send(&next) != nil {
+					return
+				}
+				order = next
 			}
 		}
 	}
@@ -68,7 +132,8 @@ func writeSSE(w io.Writer, order Order) error {
 	return err
 }
 
-func paymentWebhook(store *OrderStore, secret string) http.HandlerFunc {
+func paymentWebhook(options HandlerOptions) http.HandlerFunc {
+	store, secret := options.Store, options.PaymentSecret
 	return func(w http.ResponseWriter, r *http.Request) {
 		rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 		if err != nil {
@@ -76,7 +141,7 @@ func paymentWebhook(store *OrderStore, secret string) http.HandlerFunc {
 			return
 		}
 		timestamp, signature, ok := parseSignature(r.Header.Get("X-Signature"))
-		if !ok {
+		if !ok || secret == "" || len(r.Header.Values("X-Signature")) != 1 {
 			writeError(w, http.StatusUnauthorized, "invalid webhook signature")
 			return
 		}
@@ -95,16 +160,16 @@ func paymentWebhook(store *OrderStore, secret string) http.HandlerFunc {
 			ID   string `json:"id"`
 			Type string `json:"type"`
 			Data struct {
-				OrderID string  `json:"order_id"`
-				Amount  float64 `json:"amount"`
+				OrderID string `json:"order_id"`
+				Amount  Cents  `json:"amount"`
 			} `json:"data"`
 		}
-		if err := json.Unmarshal(rawBody, &event); err != nil || strings.TrimSpace(event.ID) == "" || event.Type != "payment.succeeded" || strings.TrimSpace(event.Data.OrderID) == "" || event.Data.Amount <= 0 {
+		if err := json.Unmarshal(rawBody, &event); err != nil || strings.TrimSpace(event.ID) == "" || event.Type != "payment.succeeded" || strings.TrimSpace(event.Data.OrderID) == "" || !validTotal(event.Data.Amount) || len(event.ID) > 200 {
 			writeError(w, http.StatusBadRequest, "invalid payment event")
 			return
 		}
 		replayed, err := store.ApplyPayment(event.ID, event.Data.OrderID, event.Data.Amount)
-		if err == errNotFound {
+		if err == ErrNotFound {
 			writeError(w, http.StatusNotFound, "order not found")
 			return
 		}
@@ -112,15 +177,22 @@ func paymentWebhook(store *OrderStore, secret string) http.HandlerFunc {
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
+		if err == ErrPaymentEventConflict {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "could not apply payment event")
 			return
 		}
-		status := "processed"
-		if replayed {
-			status = "duplicate"
+		if !replayed && options.Tracker != nil {
+			options.Tracker.Notify(event.Data.OrderID)
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": status})
+		if replayed {
+			writeError(w, 409, "payment event already processed")
+			return
+		}
+		writeJSON(w, 200, map[string]string{"status": "processed"})
 	}
 }
 
@@ -138,10 +210,16 @@ func parseSignature(header string) (int64, []byte, bool) {
 			if err != nil {
 				return 0, nil, false
 			}
+			if timestamp != 0 || parsed <= 0 || strconv.FormatInt(parsed, 10) != value {
+				return 0, nil, false
+			}
 			timestamp = parsed
 		case "v1":
 			decoded, err := hex.DecodeString(value)
 			if err != nil || len(decoded) != sha256.Size {
+				return 0, nil, false
+			}
+			if signature != nil {
 				return 0, nil, false
 			}
 			signature = decoded
@@ -152,7 +230,7 @@ func parseSignature(header string) (int64, []byte, bool) {
 
 func docsPage(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, "<!doctype html><html><head><title>Tomato API</title><meta charset=\"utf-8\"></head><body><h1>Tomato API</h1><p>OpenAPI 3.0 specification: <a href=\"/openapi.yaml\">/openapi.yaml</a></p></body></html>")
+	_, _ = fmt.Fprintf(w, "<!doctype html><html><head><title>Tomato API</title><meta charset=\"utf-8\"><style>body{font:15px system-ui,sans-serif;max-width:1000px;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;background:#f5f5f5;padding:1rem;overflow:auto}</style></head><body><h1>Tomato API</h1><p><a href=\"/openapi.yaml\">Download OpenAPI 3.0 YAML</a></p><pre>%s</pre></body></html>", html.EscapeString(string(openAPISpec)))
 }
 
 func openAPIDocument(w http.ResponseWriter, _ *http.Request) {

@@ -1,0 +1,63 @@
+groups:
+  - name: tomato
+    rules:
+      - alert: TomatoUnavailable
+        expr: absent(up{job="tomato"}) or sum(up{job="tomato"}) == 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: No Tomato replicas can be scraped
+      - alert: TomatoDegraded
+        expr: sum(up{job="tomato"}) < 2
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: Fewer than two Tomato replicas are responding
+      - alert: TomatoDispatchBacklog
+        expr: max(tomato_dispatch_oldest_seconds) > 10
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: Orders are waiting for dispatch. Check rider supply and worker errors.
+      - alert: TomatoSlowOffers
+        expr: histogram_quantile(0.95, sum by (le) (rate(tomato_ready_to_offer_seconds_bucket[5m]))) > 3
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: First offers are taking over three seconds at p95
+      - alert: TomatoServerErrors
+        expr: sum(rate(tomato_http_requests_total{route=~".* /api/.*",code=~"5.."}[5m])) / sum(rate(tomato_http_requests_total{route=~".* /api/.*"}[5m])) > 0.02
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: Server errors exceed 2 percent of API traffic
+      - alert: TomatoBackendErrors
+        expr: sum(increase(tomato_redis_errors_total[2m])) > 0 or sum(increase(tomato_dispatch_total{outcome=~".*error"}[2m])) > 0
+        for: 30s
+        labels: { severity: warning }
+        annotations:
+          summary: Check Redis and PostgreSQL connectivity and dispatch logs
+      - alert: TomatoDispatchInconsistent
+        expr: max by (check) (tomato_dispatch_integrity_violations{job="tomato"}) > 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: 'Dispatch consistency check failed for {{ $labels.check }}'
+      - alert: TomatoDispatchSamplerStale
+        expr: absent(tomato_dispatch_sample_timestamp_seconds{job="tomato"}) or (time() - max(tomato_dispatch_sample_timestamp_seconds{job="tomato"}) > 45)
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: No fresh dispatch integrity sample from any replica
+      - alert: TomatoRiderAcceptanceDelayed
+        expr: max(tomato_unassigned_oldest_seconds{job="tomato"}) > 60
+        for: 30s
+        labels: { severity: warning }
+        annotations:
+          summary: An order has waited longer than two offer windows for a rider
+      - alert: TomatoRiderOffline
+        expr: max(tomato_offline_assignments{job="tomato"}) > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: An assigned rider has stopped sending positions
